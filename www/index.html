@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1A1A2E" />
+  <title>Loading...</title>
+  <script src="config.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    :root {
+      --primary: #1A1A2E;
+      --accent: #E63946;
+      --text: #ffffff;
+      --text-muted: rgba(255,255,255,0.6);
+      --tab-height: 60px;
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--primary);
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    /* ── Loading screen ── */
+    #loading-screen {
+      position: fixed;
+      inset: 0;
+      background: var(--primary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+      transition: opacity 0.4s ease;
+    }
+
+    #loading-screen.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .app-logo {
+      width: 80px;
+      height: 80px;
+      background: var(--accent);
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 24px;
+      font-size: 36px;
+      font-weight: 900;
+      color: #fff;
+      letter-spacing: -2px;
+    }
+
+    .app-title {
+      color: var(--text);
+      font-size: 22px;
+      font-weight: 700;
+      margin-bottom: 40px;
+    }
+
+    .spinner {
+      width: 36px;
+      height: 36px;
+      border: 3px solid rgba(255,255,255,0.15);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ── Offline screen ── */
+    #offline-screen {
+      position: fixed;
+      inset: 0;
+      background: var(--primary);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+      z-index: 999;
+      text-align: center;
+    }
+
+    #offline-screen.visible {
+      display: flex;
+    }
+
+    .offline-icon {
+      font-size: 64px;
+      margin-bottom: 24px;
+      opacity: 0.7;
+    }
+
+    .offline-title {
+      color: var(--text);
+      font-size: 24px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+
+    .offline-subtitle {
+      color: var(--text-muted);
+      font-size: 15px;
+      line-height: 1.6;
+      margin-bottom: 36px;
+      max-width: 280px;
+    }
+
+    .retry-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 14px 36px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+
+    .retry-btn:active {
+      opacity: 0.8;
+    }
+
+    /* ── WebView iframe ── */
+    #webview {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: calc(var(--tab-height) + var(--safe-bottom));
+      border: none;
+      background: var(--primary);
+    }
+
+    /* ── Bottom Tab Bar ── */
+    #tab-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: calc(var(--tab-height) + var(--safe-bottom));
+      padding-bottom: var(--safe-bottom);
+      background: #0D1020;
+      border-top: 1px solid rgba(255,255,255,0.08);
+      display: flex;
+      align-items: flex-start;
+      z-index: 100;
+    }
+
+    .tab-item {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: var(--tab-height);
+      cursor: pointer;
+      transition: opacity 0.15s;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+
+    .tab-item:active {
+      opacity: 0.7;
+    }
+
+    .tab-icon {
+      font-size: 22px;
+      margin-bottom: 3px;
+      transition: transform 0.15s;
+    }
+
+    .tab-label {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-weight: 500;
+      transition: color 0.15s;
+    }
+
+    .tab-item.active .tab-label {
+      color: var(--accent);
+    }
+
+    .tab-item.active .tab-icon {
+      transform: translateY(-1px);
+    }
+
+    /* ── Pull-to-refresh indicator ── */
+    #ptr-indicator {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background: var(--accent);
+      transform: scaleX(0);
+      transform-origin: left;
+      transition: transform 0.3s ease;
+      z-index: 200;
+    }
+
+    #ptr-indicator.loading {
+      animation: ptr-progress 1.5s ease-in-out infinite;
+    }
+
+    @keyframes ptr-progress {
+      0%   { transform: scaleX(0); transform-origin: left; }
+      50%  { transform: scaleX(0.7); transform-origin: left; }
+      100% { transform: scaleX(1); transform-origin: right; }
+    }
+
+    /* ── Biometric overlay ── */
+    #biometric-screen {
+      position: fixed;
+      inset: 0;
+      background: var(--primary);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      z-index: 900;
+      padding: 32px;
+      text-align: center;
+    }
+
+    #biometric-screen.visible {
+      display: flex;
+    }
+
+    .bio-icon {
+      font-size: 72px;
+      margin-bottom: 24px;
+    }
+
+    .bio-title {
+      color: var(--text);
+      font-size: 22px;
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+
+    .bio-subtitle {
+      color: var(--text-muted);
+      font-size: 15px;
+      line-height: 1.6;
+      margin-bottom: 36px;
+    }
+
+    .bio-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 14px 36px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 12px;
+      width: 100%;
+      max-width: 280px;
+    }
+
+    .bio-skip {
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid rgba(255,255,255,0.15);
+      border-radius: 12px;
+      padding: 12px 36px;
+      font-size: 14px;
+      cursor: pointer;
+      width: 100%;
+      max-width: 280px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Pull-to-refresh bar -->
+  <div id="ptr-indicator"></div>
+
+  <!-- Loading screen -->
+  <div id="loading-screen">
+    <div class="app-logo" id="app-logo-text">G</div>
+    <div class="app-title" id="app-title-text">Loading...</div>
+    <div class="spinner"></div>
+  </div>
+
+  <!-- Biometric screen (first open only) -->
+  <div id="biometric-screen">
+    <div class="bio-icon">🔐</div>
+    <div class="bio-title">Secure Login</div>
+    <div class="bio-subtitle">Use Face ID or Touch ID to access your app securely.</div>
+    <button class="bio-btn" id="bio-authenticate-btn">Authenticate</button>
+    <button class="bio-skip" id="bio-skip-btn">Skip for now</button>
+  </div>
+
+  <!-- Offline screen -->
+  <div id="offline-screen">
+    <div class="offline-icon">📡</div>
+    <div class="offline-title">No Connection</div>
+    <div class="offline-subtitle">Please check your internet connection and try again.</div>
+    <button class="retry-btn" id="retry-btn">Try Again</button>
+  </div>
+
+  <!-- Main WebView -->
+  <iframe
+    id="webview"
+    sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-top-navigation"
+    allow="geolocation; camera; microphone"
+  ></iframe>
+
+  <!-- Bottom Tab Bar -->
+  <div id="tab-bar">
+    <div class="tab-item active" data-tab="home" data-path="/">
+      <div class="tab-icon">🏠</div>
+      <div class="tab-label">Home</div>
+    </div>
+    <div class="tab-item" data-tab="explore" data-path="/explore">
+      <div class="tab-icon">🔍</div>
+      <div class="tab-label">Explore</div>
+    </div>
+    <div class="tab-item" data-tab="notifications" data-path="/notifications">
+      <div class="tab-icon">🔔</div>
+      <div class="tab-label">Alerts</div>
+    </div>
+    <div class="tab-item" data-tab="profile" data-path="/profile">
+      <div class="tab-icon">👤</div>
+      <div class="tab-label">Profile</div>
+    </div>
+  </div>
+
+  <!-- Capacitor + OneSignal -->
+  <script src="https://cdn.jsdelivr.net/npm/onesignal-web-sdk/dist/OneSignalSDK.page.js" defer></script>
+
+  <script>
+    // ── Config ──────────────────────────────────────────────────────────────
+    const CFG = window.GREYSCRIPT_CONFIG || {};
+    const APP_URL       = CFG.appUrl       || 'https://example.com';
+    const APP_NAME      = CFG.appName      || 'App';
+    const ONESIGNAL_ID  = CFG.onesignalAppId || '';
+
+    // Apply branding
+    document.title = APP_NAME;
+    document.getElementById('app-title-text').textContent = APP_NAME;
+    document.getElementById('app-logo-text').textContent  = APP_NAME.charAt(0).toUpperCase();
+    if (CFG.primaryColor) {
+      document.documentElement.style.setProperty('--primary', CFG.primaryColor);
+    }
+    if (CFG.accentColor) {
+      document.documentElement.style.setProperty('--accent', CFG.accentColor);
+    }
+
+    // ── State ────────────────────────────────────────────────────────────────
+    const BIOMETRIC_KEY = 'gs_bio_done';
+    let activeTab       = 'home';
+    let isOnline        = true;
+    let appReady        = false;
+
+    // ── Elements ─────────────────────────────────────────────────────────────
+    const loadingScreen   = document.getElementById('loading-screen');
+    const offlineScreen   = document.getElementById('offline-screen');
+    const biometricScreen = document.getElementById('biometric-screen');
+    const webview         = document.getElementById('webview');
+    const ptrIndicator    = document.getElementById('ptr-indicator');
+    const retryBtn        = document.getElementById('retry-btn');
+    const bioAuthBtn      = document.getElementById('bio-authenticate-btn');
+    const bioSkipBtn      = document.getElementById('bio-skip-btn');
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+    function showLoading() {
+      loadingScreen.classList.remove('hidden');
+    }
+
+    function hideLoading() {
+      loadingScreen.classList.add('hidden');
+    }
+
+    function showOffline() {
+      offlineScreen.classList.add('visible');
+      hideLoading();
+    }
+
+    function hideOffline() {
+      offlineScreen.classList.remove('visible');
+    }
+
+    function showBiometric() {
+      biometricScreen.classList.add('visible');
+    }
+
+    function hideBiometric() {
+      biometricScreen.classList.remove('visible');
+    }
+
+    function loadWebView(url) {
+      ptrIndicator.classList.add('loading');
+      webview.src = url;
+    }
+
+    function onWebViewLoaded() {
+      ptrIndicator.classList.remove('loading');
+      hideLoading();
+      appReady = true;
+    }
+
+    // ── Tab navigation ───────────────────────────────────────────────────────
+    document.querySelectorAll('.tab-item').forEach(function(tab) {
+      tab.addEventListener('click', function() {
+        const tabName = this.dataset.tab;
+        const path    = this.dataset.path || '/';
+        if (tabName === activeTab) return;
+
+        document.querySelectorAll('.tab-item').forEach(function(t) {
+          t.classList.remove('active');
+        });
+        this.classList.add('active');
+        activeTab = tabName;
+
+        try {
+          const base = APP_URL.replace(/\/$/, '');
+          loadWebView(base + path);
+        } catch (e) {
+          loadWebView(APP_URL);
+        }
+      });
+    });
+
+    // ── WebView events ───────────────────────────────────────────────────────
+    webview.addEventListener('load', onWebViewLoaded);
+    webview.addEventListener('error', function() {
+      ptrIndicator.classList.remove('loading');
+      if (!isOnline) showOffline();
+      else hideLoading();
+    });
+
+    // ── Retry button ─────────────────────────────────────────────────────────
+    retryBtn.addEventListener('click', function() {
+      hideOffline();
+      showLoading();
+      checkConnectivityAndLoad();
+    });
+
+    // ── Pull-to-refresh (touch gesture) ──────────────────────────────────────
+    var touchStartY = 0;
+    var pulling     = false;
+
+    document.addEventListener('touchstart', function(e) {
+      touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    document.addEventListener('touchend', function(e) {
+      var diff = e.changedTouches[0].clientY - touchStartY;
+      if (diff > 80 && appReady) {
+        pulling = true;
+        ptrIndicator.classList.add('loading');
+        webview.src = webview.src;
+        setTimeout(function() {
+          ptrIndicator.classList.remove('loading');
+          pulling = false;
+        }, 2000);
+      }
+    }, { passive: true });
+
+    // ── Network check ────────────────────────────────────────────────────────
+    function checkConnectivityAndLoad() {
+      if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.Network) {
+        Capacitor.Plugins.Network.getStatus().then(function(status) {
+          if (status.connected) {
+            isOnline = true;
+            hideOffline();
+            loadWebView(APP_URL);
+          } else {
+            isOnline = false;
+            showOffline();
+          }
+        }).catch(function() {
+          loadWebView(APP_URL);
+        });
+      } else {
+        // Browser fallback
+        if (navigator.onLine) {
+          loadWebView(APP_URL);
+        } else {
+          isOnline = false;
+          showOffline();
+        }
+      }
+    }
+
+    window.addEventListener('online',  function() { isOnline = true;  hideOffline(); checkConnectivityAndLoad(); });
+    window.addEventListener('offline', function() { isOnline = false; showOffline(); });
+
+    // ── Biometric auth ───────────────────────────────────────────────────────
+    function attemptBiometric() {
+      if (typeof Capacitor === 'undefined' || !Capacitor.Plugins || !Capacitor.Plugins.BiometricAuth) {
+        proceedToApp();
+        return;
+      }
+
+      Capacitor.Plugins.BiometricAuth.checkBiometry().then(function(result) {
+        if (!result.isAvailable) {
+          proceedToApp();
+          return;
+        }
+        showBiometric();
+      }).catch(function() {
+        proceedToApp();
+      });
+    }
+
+    function runBiometricAuth() {
+      if (typeof Capacitor === 'undefined' || !Capacitor.Plugins || !Capacitor.Plugins.BiometricAuth) {
+        proceedToApp();
+        return;
+      }
+
+      Capacitor.Plugins.BiometricAuth.authenticate({
+        reason: 'Verify your identity to continue',
+        cancelTitle: 'Cancel',
+        allowDeviceCredential: true,
+      }).then(function() {
+        localStorage.setItem(BIOMETRIC_KEY, '1');
+        hideBiometric();
+        proceedToApp();
+      }).catch(function() {
+        // Auth failed or cancelled — show retry
+      });
+    }
+
+    function proceedToApp() {
+      hideBiometric();
+      checkConnectivityAndLoad();
+    }
+
+    bioAuthBtn.addEventListener('click', runBiometricAuth);
+    bioSkipBtn.addEventListener('click', function() {
+      localStorage.setItem(BIOMETRIC_KEY, '1');
+      proceedToApp();
+    });
+
+    // ── Deep link handling ───────────────────────────────────────────────────
+    function handleDeepLink(url) {
+      if (!url) return;
+      try {
+        var parsed = new URL(url);
+        var base   = new URL(APP_URL);
+        if (parsed.hostname === base.hostname) {
+          webview.src = url;
+        } else {
+          webview.src = url;
+        }
+      } catch (e) {
+        webview.src = APP_URL;
+      }
+    }
+
+    // ── OneSignal push notifications ─────────────────────────────────────────
+    function initOneSignal() {
+      if (!ONESIGNAL_ID) return;
+      if (typeof OneSignal === 'undefined') return;
+
+      OneSignal.init({
+        appId: ONESIGNAL_ID,
+        serviceWorkerParam: { scope: '/' },
+        notifyButton: { enable: false },
+      });
+
+      OneSignal.Slidedown.promptPush();
+    }
+
+    // ── Capacitor bootstrap ──────────────────────────────────────────────────
+    document.addEventListener('deviceready', function() {
+      // Network listener
+      if (Capacitor.Plugins.Network) {
+        Capacitor.Plugins.Network.addListener('networkStatusChange', function(status) {
+          isOnline = status.connected;
+          if (!isOnline) {
+            showOffline();
+          } else {
+            hideOffline();
+            if (!appReady) checkConnectivityAndLoad();
+          }
+        });
+      }
+
+      // App resume listener (recheck network on foreground)
+      if (Capacitor.Plugins.App) {
+        Capacitor.Plugins.App.addListener('appStateChange', function(state) {
+          if (state.isActive && !isOnline) {
+            checkConnectivityAndLoad();
+          }
+        });
+
+        // Deep links
+        Capacitor.Plugins.App.addListener('appUrlOpen', function(event) {
+          handleDeepLink(event.url);
+        });
+      }
+
+      // OneSignal
+      initOneSignal();
+
+      // Biometric on first open
+      var bioDone = localStorage.getItem(BIOMETRIC_KEY);
+      if (!bioDone) {
+        attemptBiometric();
+      } else {
+        proceedToApp();
+      }
+    });
+
+    // ── Non-Capacitor (browser preview) fallback ─────────────────────────────
+    if (typeof Capacitor === 'undefined' || !Capacitor.isNativePlatform()) {
+      initOneSignal();
+      var bioDone = localStorage.getItem(BIOMETRIC_KEY);
+      if (!bioDone) {
+        localStorage.setItem(BIOMETRIC_KEY, '1');
+      }
+      checkConnectivityAndLoad();
+    }
+  </script>
+
+  <!-- Capacitor runtime (injected by native layer) -->
+  <script>
+    // Bridge will be injected by Capacitor native layer at runtime
+  </script>
+
+</body>
+</html>

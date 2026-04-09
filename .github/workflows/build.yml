@@ -1,0 +1,505 @@
+# GreyScript App Builder — Mobile Build Pipeline
+#
+# REQUIRED SECRETS (add in repo Settings → Secrets and variables → Actions):
+#
+#   Android:
+#     KEYSTORE_BASE64         Base64-encoded release keystore (.jks)
+#     KEYSTORE_PASSWORD       Keystore store password
+#     KEY_ALIAS               Key alias (e.g. greyscript-key)
+#     KEY_PASSWORD            Key password
+#
+#   Cloudflare R2:
+#     R2_ACCESS_KEY_ID        R2 API token access key
+#     R2_SECRET_ACCESS_KEY    R2 API token secret key
+#     R2_ENDPOINT_URL         https://[ACCOUNT_ID].r2.cloudflarestorage.com
+#     R2_BUCKET_NAME          greyscript-app-builds
+#
+#   iOS:
+#     BUILD_CERTIFICATE_BASE64        Base64 Apple Distribution certificate (.p12)
+#     P12_PASSWORD                    Certificate export password
+#     BUILD_PROVISION_PROFILE_BASE64  Base64 provisioning profile (.mobileprovision)
+#     KEYCHAIN_PASSWORD               Any random string (used for temp keychain)
+#     APPLE_TEAM_ID                   10-char Apple Team ID (e.g. AB12CD34EF)
+#     PROVISIONING_PROFILE_NAME       Profile name as shown in Apple Developer portal
+#
+#   Webhook:
+#     WEBHOOK_SECRET          Secret token to verify webhook authenticity
+
+name: Build Mobile App
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'App display name'
+        required: true
+        default: 'My App'
+      bundle_id:
+        description: 'Bundle ID (e.g. com.company.appname)'
+        required: true
+        default: 'com.template.app'
+      app_url:
+        description: 'Website URL to wrap'
+        required: true
+        default: 'https://example.com'
+      icon_url:
+        description: 'App icon URL (1024x1024 PNG)'
+        required: true
+        default: 'https://picsum.photos/1024'
+      job_id:
+        description: 'Unique job ID from GreyScript dashboard'
+        required: true
+        default: 'job-000'
+      webhook_url:
+        description: 'Webhook URL to notify on completion'
+        required: true
+        default: 'https://example.com/api/webhooks/build-complete'
+      onesignal_app_id:
+        description: 'OneSignal App ID (optional)'
+        required: false
+        default: ''
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 1: Android — Build signed APK + AAB
+  # ──────────────────────────────────────────────────────────────────────────
+  android:
+    name: Android Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      apk_url: ${{ steps.upload.outputs.apk_url }}
+      aab_url: ${{ steps.upload.outputs.aab_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          echo "Installing npm dependencies..."
+          npm ci
+          echo "Dependencies installed."
+
+      - name: Inject app config into capacitor.config.ts
+        run: |
+          echo "Injecting config: bundle=${{ inputs.bundle_id }}, name=${{ inputs.app_name }}, url=${{ inputs.app_url }}"
+          sed -i "s|com\.template\.app|${{ inputs.bundle_id }}|g" capacitor.config.ts
+          sed -i "s|Template App|${{ inputs.app_name }}|g" capacitor.config.ts
+          sed -i "s|https://example\.com|${{ inputs.app_url }}|g" capacitor.config.ts
+          echo "capacitor.config.ts updated."
+
+      - name: Inject app config into www/config.js
+        run: |
+          sed -i "s|https://example\.com|${{ inputs.app_url }}|g" www/config.js
+          sed -i "s|Template App|${{ inputs.app_name }}|g" www/config.js
+          if [ -n "${{ inputs.onesignal_app_id }}" ]; then
+            sed -i "s|onesignalAppId: ''|onesignalAppId: '${{ inputs.onesignal_app_id }}'|g" www/config.js
+          fi
+          echo "www/config.js updated."
+
+      - name: Sync Capacitor (android)
+        run: |
+          echo "Running npx cap sync android..."
+          npx cap sync android
+          echo "Cap sync complete."
+
+      - name: Inject bundle ID into android/app/build.gradle
+        run: |
+          echo "Updating build.gradle with bundle ID: ${{ inputs.bundle_id }}"
+          sed -i "s|applicationId \"com\.template\.app\"|applicationId \"${{ inputs.bundle_id }}\"|g" android/app/build.gradle
+          sed -i "s|namespace \"com\.template\.app\"|namespace \"${{ inputs.bundle_id }}\"|g" android/app/build.gradle
+          echo "build.gradle updated."
+
+      - name: Inject app name into strings.xml
+        run: |
+          echo "Updating strings.xml with app name: ${{ inputs.app_name }}"
+          sed -i "s|>Template App<|>${{ inputs.app_name }}<|g" android/app/src/main/res/values/strings.xml
+          echo "strings.xml updated."
+
+      - name: Download and validate app icon
+        run: |
+          echo "Downloading icon from: ${{ inputs.icon_url }}"
+          curl -L -f -o assets/logo.png "${{ inputs.icon_url }}"
+          FILESIZE=$(stat -c%s assets/logo.png)
+          echo "Icon downloaded. Size: $FILESIZE bytes."
+          if [ "$FILESIZE" -lt 1000 ]; then
+            echo "ERROR: Icon file too small ($FILESIZE bytes). Must be at least 1000 bytes."
+            exit 1
+          fi
+          echo "Icon validated."
+
+      - name: Install ImageMagick
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y imagemagick
+          echo "ImageMagick installed."
+
+      - name: Generate Android icon densities
+        run: |
+          echo "Generating Android icons..."
+
+          declare -A SIZES=(
+            ["mipmap-mdpi"]=48
+            ["mipmap-hdpi"]=72
+            ["mipmap-xhdpi"]=96
+            ["mipmap-xxhdpi"]=144
+            ["mipmap-xxxhdpi"]=192
+          )
+
+          declare -A ADAPTIVE_SIZES=(
+            ["mipmap-mdpi"]=108
+            ["mipmap-hdpi"]=162
+            ["mipmap-xhdpi"]=216
+            ["mipmap-xxhdpi"]=324
+            ["mipmap-xxxhdpi"]=432
+          )
+
+          for DENSITY in "${!SIZES[@]}"; do
+            SIZE=${SIZES[$DENSITY]}
+            DIR="android/app/src/main/res/$DENSITY"
+            mkdir -p "$DIR"
+            convert assets/logo.png -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher.png"
+            convert assets/logo.png -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_round.png"
+            echo "  $DENSITY: ${SIZE}x${SIZE} done"
+          done
+
+          for DENSITY in "${!ADAPTIVE_SIZES[@]}"; do
+            SIZE=${ADAPTIVE_SIZES[$DENSITY]}
+            DIR="android/app/src/main/res/$DENSITY"
+            mkdir -p "$DIR"
+            convert assets/logo.png -resize "${SIZE}x${SIZE}" "$DIR/ic_launcher_foreground.png"
+            echo "  $DENSITY adaptive foreground: ${SIZE}x${SIZE} done"
+          done
+
+          echo "All Android icons generated."
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'zulu'
+          cache: 'gradle'
+
+      - name: Decode keystore
+        run: |
+          echo "Decoding keystore..."
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > keystore.jks
+          echo "Keystore decoded."
+
+      - name: Make Gradle executable
+        run: chmod +x android/gradlew
+
+      - name: Build signed APK + AAB
+        working-directory: android
+        run: |
+          echo "Starting Gradle build (assembleRelease + bundleRelease)..."
+          ./gradlew assembleRelease bundleRelease \
+            -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/keystore.jks \
+            -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
+            -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
+            -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }} \
+            --no-daemon
+          echo "Gradle build complete."
+
+      - name: Locate build outputs
+        id: find_outputs
+        run: |
+          APK_PATH=$(find android -name "*.apk" -path "*/release/*" | head -1)
+          AAB_PATH=$(find android -name "*.aab" -path "*/release/*" | head -1)
+          echo "APK: $APK_PATH"
+          echo "AAB: $AAB_PATH"
+          echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
+          echo "aab_path=$AAB_PATH" >> $GITHUB_OUTPUT
+
+      - name: Upload builds to Cloudflare R2
+        id: upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          echo "Uploading APK to R2..."
+          aws s3 cp "${{ steps.find_outputs.outputs.apk_path }}" \
+            "s3://${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/app-release.apk" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+          echo "Uploading AAB to R2..."
+          aws s3 cp "${{ steps.find_outputs.outputs.aab_path }}" \
+            "s3://${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/app-release.aab" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+          APK_URL="${{ secrets.R2_ENDPOINT_URL }}/${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/app-release.apk"
+          AAB_URL="${{ secrets.R2_ENDPOINT_URL }}/${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/app-release.aab"
+
+          echo "apk_url=$APK_URL" >> $GITHUB_OUTPUT
+          echo "aab_url=$AAB_URL" >> $GITHUB_OUTPUT
+          echo "APK uploaded: $APK_URL"
+          echo "AAB uploaded: $AAB_URL"
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 2: iOS — Build signed IPA
+  # ──────────────────────────────────────────────────────────────────────────
+  ios:
+    name: iOS Build
+    runs-on: macos-latest
+    timeout-minutes: 45
+    outputs:
+      ipa_url: ${{ steps.upload_ios.outputs.ipa_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          echo "Installing npm dependencies..."
+          npm ci
+          echo "Dependencies installed."
+
+      - name: Inject app config into capacitor.config.ts
+        run: |
+          echo "Injecting config for iOS..."
+          sed -i "" "s|com\.template\.app|${{ inputs.bundle_id }}|g" capacitor.config.ts
+          sed -i "" "s|Template App|${{ inputs.app_name }}|g" capacitor.config.ts
+          sed -i "" "s|https://example\.com|${{ inputs.app_url }}|g" capacitor.config.ts
+          echo "capacitor.config.ts updated."
+
+      - name: Inject app config into www/config.js
+        run: |
+          sed -i "" "s|https://example\.com|${{ inputs.app_url }}|g" www/config.js
+          sed -i "" "s|Template App|${{ inputs.app_name }}|g" www/config.js
+          if [ -n "${{ inputs.onesignal_app_id }}" ]; then
+            sed -i "" "s|onesignalAppId: ''|onesignalAppId: '${{ inputs.onesignal_app_id }}'|g" www/config.js
+          fi
+          echo "www/config.js updated."
+
+      - name: Sync Capacitor (ios)
+        run: |
+          echo "Running npx cap sync ios..."
+          npx cap sync ios
+          echo "Cap sync complete."
+
+      - name: Inject bundle ID into Xcode project
+        run: |
+          echo "Updating Xcode project bundle ID..."
+          sed -i "" "s|com\.template\.app|${{ inputs.bundle_id }}|g" \
+            ios/App/App.xcodeproj/project.pbxproj
+          echo "Xcode project updated."
+
+      - name: Inject app name into Info.plist
+        run: |
+          echo "Updating Info.plist app name..."
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName ${{ inputs.app_name }}" \
+            ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName ${{ inputs.app_name }}" \
+            ios/App/App/Info.plist
+          echo "Info.plist updated."
+
+      - name: Download and validate app icon
+        run: |
+          echo "Downloading icon..."
+          curl -L -f -o assets/logo.png "${{ inputs.icon_url }}"
+          FILESIZE=$(stat -f%z assets/logo.png)
+          echo "Icon size: $FILESIZE bytes"
+          if [ "$FILESIZE" -lt 1000 ]; then
+            echo "ERROR: Icon file too small."
+            exit 1
+          fi
+
+      - name: Generate iOS icons
+        run: |
+          echo "Generating iOS icons with @capacitor/assets..."
+          npx @capacitor/assets generate --ios \
+            --iconBackgroundColor "#1A1A2E" \
+            --splashBackgroundColor "#1A1A2E"
+          echo "iOS icons generated."
+
+      - name: Install CocoaPods dependencies
+        run: |
+          echo "Running pod install..."
+          cd ios/App && pod install
+          echo "CocoaPods done."
+
+      - name: Install Apple signing certificate
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          echo "Setting up Apple signing certificate..."
+          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+
+          security import $CERTIFICATE_PATH \
+            -P "$P12_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k $KEYCHAIN_PATH
+
+          security set-key-partition-list \
+            -S apple-tool:,apple: \
+            -s -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+
+          security list-keychain -d user -s $KEYCHAIN_PATH
+          echo "Certificate installed."
+
+      - name: Install provisioning profile
+        env:
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+        run: |
+          echo "Installing provisioning profile..."
+          PP_PATH=$RUNNER_TEMP/build.mobileprovision
+          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o $PP_PATH
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/
+          echo "Provisioning profile installed."
+
+      - name: Create ExportOptions.plist
+        run: |
+          echo "Creating ExportOptions.plist..."
+          cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${{ inputs.bundle_id }}</key>
+              <string>${{ secrets.PROVISIONING_PROFILE_NAME }}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          echo "ExportOptions.plist created."
+
+      - name: Archive Xcode project
+        run: |
+          echo "Archiving Xcode project..."
+          xcodebuild archive \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath $RUNNER_TEMP/App.xcarchive \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            DEVELOPMENT_TEAM=${{ secrets.APPLE_TEAM_ID }} \
+            -allowProvisioningUpdates \
+            | xcpretty || true
+          echo "Archive complete."
+
+      - name: Export IPA
+        run: |
+          echo "Exporting IPA..."
+          xcodebuild -exportArchive \
+            -archivePath $RUNNER_TEMP/App.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/ExportOptions.plist \
+            -exportPath $RUNNER_TEMP/output
+          echo "IPA exported."
+
+      - name: Upload IPA to Cloudflare R2
+        id: upload_ios
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          IPA_PATH=$(find $RUNNER_TEMP/output -name "*.ipa" | head -1)
+          echo "IPA path: $IPA_PATH"
+
+          echo "Uploading IPA to R2..."
+          aws s3 cp "$IPA_PATH" \
+            "s3://${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/App.ipa" \
+            --endpoint-url "${{ secrets.R2_ENDPOINT_URL }}"
+
+          IPA_URL="${{ secrets.R2_ENDPOINT_URL }}/${{ secrets.R2_BUCKET_NAME }}/builds/${{ inputs.job_id }}/App.ipa"
+          echo "ipa_url=$IPA_URL" >> $GITHUB_OUTPUT
+          echo "IPA uploaded: $IPA_URL"
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 3: Webhook — Notify dashboard (runs always, even if builds fail)
+  # ──────────────────────────────────────────────────────────────────────────
+  webhook:
+    name: Notify Dashboard
+    runs-on: ubuntu-latest
+    needs: [android, ios]
+    if: always()
+
+    steps:
+      - name: Build and send webhook payload
+        run: |
+          ANDROID_RESULT="${{ needs.android.result }}"
+          IOS_RESULT="${{ needs.ios.result }}"
+          APK_URL="${{ needs.android.outputs.apk_url }}"
+          AAB_URL="${{ needs.android.outputs.aab_url }}"
+          IPA_URL="${{ needs.ios.outputs.ipa_url }}"
+
+          if [ "$ANDROID_RESULT" = "success" ] && [ "$IOS_RESULT" = "success" ]; then
+            OVERALL_STATUS="success"
+          elif [ "$ANDROID_RESULT" = "success" ]; then
+            OVERALL_STATUS="partial"
+          else
+            OVERALL_STATUS="failed"
+          fi
+
+          echo "Android: $ANDROID_RESULT | iOS: $IOS_RESULT | Overall: $OVERALL_STATUS"
+
+          PAYLOAD=$(jq -n \
+            --arg job_id "${{ inputs.job_id }}" \
+            --arg status "$OVERALL_STATUS" \
+            --arg apk_url "$APK_URL" \
+            --arg aab_url "$AAB_URL" \
+            --arg ipa_url "$IPA_URL" \
+            --arg android_result "$ANDROID_RESULT" \
+            --arg ios_result "$IOS_RESULT" \
+            '{
+              job_id: $job_id,
+              status: $status,
+              apk_url: $apk_url,
+              aab_url: $aab_url,
+              ipa_url: $ipa_url,
+              android_result: $android_result,
+              ios_result: $ios_result
+            }')
+
+          echo "Sending webhook to: ${{ inputs.webhook_url }}"
+          echo "Payload: $PAYLOAD"
+
+          HTTP_STATUS=$(curl -s -o /tmp/webhook_response.txt -w "%{http_code}" \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -H "x-webhook-secret: ${{ secrets.WEBHOOK_SECRET }}" \
+            -d "$PAYLOAD" \
+            "${{ inputs.webhook_url }}")
+
+          echo "Webhook response status: $HTTP_STATUS"
+          cat /tmp/webhook_response.txt
+
+          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
+            echo "Webhook delivered successfully."
+          else
+            echo "WARNING: Webhook returned HTTP $HTTP_STATUS"
+          fi
